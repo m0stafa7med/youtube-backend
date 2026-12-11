@@ -9,6 +9,10 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -22,6 +26,7 @@ public class UserService {
     private final UserRepository userRepository;
     private final VideoRepository videoRepository;
     private final UserRegistrationService userRegistrationService;
+    private final MongoTemplate mongoTemplate;
 
     public User getCurrentUser() {
         Jwt jwt = (Jwt) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
@@ -48,42 +53,28 @@ public class UserService {
         return user;
     }
 
-    public void addToLikedVideos(String videoId) {
-        User currentUser = getCurrentUser();
-        currentUser.addToLikeVideos(videoId);
-        userRepository.save(currentUser);
+    /**
+     * Atomically adds value to the user's set field if it is not there yet.
+     * Returns true only if this call added it, so callers can safely adjust counters.
+     */
+    public boolean addToSetIfAbsent(String userId, String field, String value) {
+        Query query = Query.query(Criteria.where("id").is(userId).and(field).ne(value));
+        return mongoTemplate.updateFirst(query, new Update().addToSet(field, value), User.class)
+                .getModifiedCount() > 0;
     }
 
-    public boolean ifLikedVideo(String videoId) {
-        return getCurrentUser().getLikedVideos().stream().anyMatch(likedVideo -> likedVideo.equals(videoId));
-    }
-
-    public boolean ifDisLikedVideo(String videoId) {
-        return getCurrentUser().getDisLikedVideos().stream().anyMatch(likedVideo -> likedVideo.equals(videoId));
-    }
-
-    public void removeFromLikedVideos(String videoId) {
-        User currentUser = getCurrentUser();
-        currentUser.removeFromLikedVideos(videoId);
-        userRepository.save(currentUser);
-    }
-
-    public void removeFromDislikedVideos(String videoId) {
-        User currentUser = getCurrentUser();
-        currentUser.removeFromDislikedVideos(videoId);
-        userRepository.save(currentUser);
-    }
-
-    public void addToDisLikedVideos(String videoId) {
-        User currentUser = getCurrentUser();
-        currentUser.addToDislikedVideos(videoId);
-        userRepository.save(currentUser);
+    /**
+     * Atomically removes value from the user's set field.
+     * Returns true only if this call removed it.
+     */
+    public boolean pullIfPresent(String userId, String field, String value) {
+        Query query = Query.query(Criteria.where("id").is(userId).and(field).is(value));
+        return mongoTemplate.updateFirst(query, new Update().pull(field, value), User.class)
+                .getModifiedCount() > 0;
     }
 
     public void addVideoToHistory(String videoId) {
-        User currentUser = getCurrentUser();
-        currentUser.addToVideoHistory(videoId);
-        userRepository.save(currentUser);
+        addToSetIfAbsent(getCurrentUser().getId(), "videoHistory", videoId);
     }
 
     public boolean isSubscribed(String userId) {
@@ -95,24 +86,18 @@ public class UserService {
 
     public void subscribeUser(String userId) {
         User currentUser = getCurrentUser();
-        currentUser.addToSubscribedToUsers(userId);
-
         User user = getUserById(userId);
-        user.addToSubscribers(currentUser.getId());
 
-        userRepository.save(currentUser);
-        userRepository.save(user);
+        addToSetIfAbsent(currentUser.getId(), "subscribedToUsers", user.getId());
+        addToSetIfAbsent(user.getId(), "subscribers", currentUser.getId());
     }
 
     public void unSubscribeUser(String userId) {
         User currentUser = getCurrentUser();
-        currentUser.removeFromSubscribedToUsers(userId);
-
         User user = getUserById(userId);
-        user.removeFromSubscribers(currentUser.getId());
 
-        userRepository.save(currentUser);
-        userRepository.save(user);
+        pullIfPresent(currentUser.getId(), "subscribedToUsers", user.getId());
+        pullIfPresent(user.getId(), "subscribers", currentUser.getId());
     }
 
     public Set<String> userHistory(String userId) {
@@ -136,7 +121,6 @@ public class UserService {
                 .id(user.getId())
                 .fullName(user.getFullName())
                 .picture(user.getPicture())
-                .emailAddress(user.getEmailAddress())
                 .subscriberCount(user.getSubscribers() != null ? user.getSubscribers().size() : 0)
                 .videoCount(videoCount)
                 .build();

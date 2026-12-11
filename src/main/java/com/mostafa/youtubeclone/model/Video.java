@@ -32,6 +32,8 @@ public class Video {
     private LocalDateTime updatedAt;
     private Long duration;
     private String category;
+    // false until subscribers have been notified about this video; null for videos created before this flag existed
+    private Boolean subscribersNotified;
     private List<Comment> comments = new ArrayList<>();
 
 

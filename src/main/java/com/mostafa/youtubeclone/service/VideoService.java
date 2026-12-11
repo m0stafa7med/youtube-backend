@@ -6,6 +6,7 @@ import com.mostafa.youtubeclone.dto.VideoDto;
 import com.mostafa.youtubeclone.model.Comment;
 import com.mostafa.youtubeclone.model.User;
 import com.mostafa.youtubeclone.model.Video;
+import com.mostafa.youtubeclone.model.VideoStatus;
 import com.mostafa.youtubeclone.repository.VideoRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -15,12 +16,17 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -35,6 +41,7 @@ public class VideoService {
     private final VideoRepository videoRepository;
     private final UserService userService;
     private final NotificationService notificationService;
+    private final MongoTemplate mongoTemplate;
 
     @Value("${upload.max-videos-per-user:50}")
     private int maxVideosPerUser;
@@ -54,6 +61,7 @@ public class VideoService {
         video.setVideoUrl(videoUrl);
         video.setCreatedAt(LocalDateTime.now());
         video.setUserId(currentUser.getId());
+        video.setSubscribersNotified(false);
 
         var savedVideo = videoRepository.save(video);
         return new UploadVideoResponseDto(savedVideo.getId(), savedVideo.getVideoUrl());
@@ -71,10 +79,21 @@ public class VideoService {
         savedVideo.setCategory(videoDto.getCategory());
         savedVideo.setUpdatedAt(LocalDateTime.now());
 
-        videoRepository.save(savedVideo);
+        // Only write the edited fields so concurrent like/view/comment updates are not overwritten
+        Update update = new Update()
+                .set("title", savedVideo.getTitle())
+                .set("description", savedVideo.getDescription())
+                .set("tags", savedVideo.getTags())
+                .set("thumbnailUrl", savedVideo.getThumbnailUrl())
+                .set("videoStatus", savedVideo.getVideoStatus())
+                .set("category", savedVideo.getCategory())
+                .set("updatedAt", savedVideo.getUpdatedAt());
+        mongoTemplate.updateFirst(byId(savedVideo.getId()), update, Video.class);
 
-        // Notify subscribers when video metadata is first set (title exists means it's being published)
-        if (videoDto.getTitle() != null && !videoDto.getTitle().isEmpty()) {
+        boolean isPublished = videoDto.getTitle() != null && !videoDto.getTitle().isBlank()
+                && videoDto.getVideoStatus() != VideoStatus.PRIVATE;
+        if (isPublished && claimSubscriberNotification(savedVideo.getId())) {
+            savedVideo.setSubscribersNotified(true);
             notificationService.notifySubscribers(
                     savedVideo.getUserId(),
                     savedVideo.getId(),
@@ -84,6 +103,25 @@ public class VideoService {
         }
 
         return mapToVideoDto(savedVideo);
+    }
+
+    /**
+     * Atomically flips subscribersNotified from false to true. Returns true only for the one call
+     * that flipped it, so subscribers are notified once, the first time the video is published.
+     * Videos created before the flag existed (null) were already announced and are skipped.
+     */
+    private boolean claimSubscriberNotification(String videoId) {
+        Query query = Query.query(Criteria.where("id").is(videoId).and("subscribersNotified").is(false));
+        return mongoTemplate.updateFirst(query, new Update().set("subscribersNotified", true), Video.class)
+                .getModifiedCount() > 0;
+    }
+
+    private Query byId(String videoId) {
+        return Query.query(Criteria.where("id").is(videoId));
+    }
+
+    private void incrementCounter(String videoId, String field, int delta) {
+        mongoTemplate.updateFirst(byId(videoId), new Update().inc(field, delta), Video.class);
     }
 
     public String uploadThumbnail(MultipartFile file, String videoId) {
@@ -100,7 +138,7 @@ public class VideoService {
         String thumbnailUrl = fileStorageService.uploadThumbnail(file);
         savedVideo.setThumbnailUrl(thumbnailUrl);
 
-        videoRepository.save(savedVideo);
+        mongoTemplate.updateFirst(byId(videoId), new Update().set("thumbnailUrl", thumbnailUrl), Video.class);
         return thumbnailUrl;
     }
 
@@ -133,50 +171,40 @@ public class VideoService {
     }
 
     private void increaseVideoCount(Video savedVideo) {
-        savedVideo.incrementViewCount();
-        videoRepository.save(savedVideo);
+        incrementCounter(savedVideo.getId(), "viewCount", 1);
+        savedVideo.incrementViewCount(); // reflect the increment in the response without re-reading
     }
 
     public VideoDto likeVideo(String videoId) {
-        Video videoById = getVideoById(videoId);
-
-        if (userService.ifLikedVideo(videoId)) {
-            videoById.decrementLikes();
-            userService.removeFromLikedVideos(videoId);
-        } else if (userService.ifDisLikedVideo(videoId)) {
-            videoById.decrementDisLikes();
-            userService.removeFromDislikedVideos(videoId);
-            videoById.incrementLikes();
-            userService.addToLikedVideos(videoId);
-        } else {
-            videoById.incrementLikes();
-            userService.addToLikedVideos(videoId);
-        }
-
-        videoRepository.save(videoById);
-
-        return mapToVideoDto(videoById);
+        getVideoById(videoId); // 404-style error if the video does not exist
+        toggleReaction(videoId, "likedVideos", "likes", "disLikedVideos", "disLikes");
+        return mapToVideoDto(getVideoById(videoId));
     }
 
     public VideoDto disLikeVideo(String videoId) {
-        Video videoById = getVideoById(videoId);
+        getVideoById(videoId);
+        toggleReaction(videoId, "disLikedVideos", "disLikes", "likedVideos", "likes");
+        return mapToVideoDto(getVideoById(videoId));
+    }
 
-        if (userService.ifDisLikedVideo(videoId)) {
-            videoById.decrementDisLikes();
-            userService.removeFromDislikedVideos(videoId);
-        } else if (userService.ifLikedVideo(videoId)) {
-            videoById.decrementLikes();
-            userService.removeFromLikedVideos(videoId);
-            videoById.incrementDisLikes();
-            userService.addToDisLikedVideos(videoId);
-        } else {
-            videoById.incrementDisLikes();
-            userService.addToDisLikedVideos(videoId);
+    /**
+     * Toggles a like/dislike. Every counter change is tied to an atomic add/remove on the user's
+     * set, so concurrent requests (double clicks, several users at once) can't lose or double-count.
+     */
+    private void toggleReaction(String videoId, String userField, String counter,
+                                String oppositeUserField, String oppositeCounter) {
+        String userId = userService.getCurrentUser().getId();
+
+        if (userService.pullIfPresent(userId, userField, videoId)) {
+            incrementCounter(videoId, counter, -1);
+            return;
         }
-
-        videoRepository.save(videoById);
-
-        return mapToVideoDto(videoById);
+        if (userService.addToSetIfAbsent(userId, userField, videoId)) {
+            incrementCounter(videoId, counter, 1);
+        }
+        if (userService.pullIfPresent(userId, oppositeUserField, videoId)) {
+            incrementCounter(videoId, oppositeCounter, -1);
+        }
     }
 
     private VideoDto mapToVideoDto(Video videoById) {
@@ -221,9 +249,8 @@ public class VideoService {
         comment.setText(commentDto.getCommentText());
         comment.setAuthorId(currentUser.getId());
         comment.setCreatedAt(LocalDateTime.now());
-        video.addComment(comment);
 
-        videoRepository.save(video);
+        mongoTemplate.updateFirst(byId(video.getId()), new Update().push("comments", comment), Video.class);
     }
 
     public List<CommentDto> getAllComments(String videoId) {
@@ -311,44 +338,29 @@ public class VideoService {
         Video video = getVideoById(videoId);
         User currentUser = userService.getCurrentUser();
 
-        Comment commentToDelete = video.getComments().stream()
-                .filter(comment -> comment.getId().equals(commentId))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Cannot find comment with id " + commentId));
+        Comment commentToDelete = findComment(video.getComments(), commentId);
+        assertCommentAuthor(commentToDelete, currentUser, "delete");
 
-        if (!commentToDelete.getAuthorId().equals(currentUser.getId())) {
-            throw new IllegalArgumentException("You are not authorized to delete this comment");
-        }
-
-        video.getComments().removeIf(comment -> comment.getId().equals(commentId));
-        videoRepository.save(video);
+        removeComment(video.getComments(), commentId);
+        saveComments(video);
     }
 
     public void editComment(String videoId, String commentId, CommentDto commentDto) {
         Video video = getVideoById(videoId);
         User currentUser = userService.getCurrentUser();
 
-        Comment commentToEdit = video.getComments().stream()
-                .filter(comment -> comment.getId().equals(commentId))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Cannot find comment with id " + commentId));
-
-        if (!commentToEdit.getAuthorId().equals(currentUser.getId())) {
-            throw new IllegalArgumentException("You are not authorized to edit this comment");
-        }
+        Comment commentToEdit = findComment(video.getComments(), commentId);
+        assertCommentAuthor(commentToEdit, currentUser, "edit");
 
         commentToEdit.setText(commentDto.getCommentText());
-        videoRepository.save(video);
+        saveComments(video);
     }
 
     public void addReply(String videoId, String commentId, CommentDto commentDto) {
         Video video = getVideoById(videoId);
         User currentUser = userService.getCurrentUser();
 
-        Comment parentComment = video.getComments().stream()
-                .filter(comment -> comment.getId().equals(commentId))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Cannot find comment with id " + commentId));
+        Comment parentComment = findComment(video.getComments(), commentId);
 
         Comment reply = new Comment();
         reply.setId(UUID.randomUUID().toString());
@@ -357,8 +369,51 @@ public class VideoService {
         reply.setCreatedAt(LocalDateTime.now());
         reply.setParentCommentId(commentId);
 
+        if (parentComment.getReplies() == null) {
+            parentComment.setReplies(new ArrayList<>());
+        }
         parentComment.addReply(reply);
-        videoRepository.save(video);
+        saveComments(video);
+    }
+
+    /** Finds a comment or reply (at any depth) by id. */
+    private Comment findComment(List<Comment> comments, String commentId) {
+        Comment found = searchComment(comments, commentId);
+        if (found == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Cannot find comment with id " + commentId);
+        }
+        return found;
+    }
+
+    private Comment searchComment(List<Comment> comments, String commentId) {
+        if (comments == null) return null;
+        for (Comment comment : comments) {
+            if (commentId.equals(comment.getId())) return comment;
+            Comment nested = searchComment(comment.getReplies(), commentId);
+            if (nested != null) return nested;
+        }
+        return null;
+    }
+
+    private boolean removeComment(List<Comment> comments, String commentId) {
+        if (comments == null) return false;
+        if (comments.removeIf(comment -> commentId.equals(comment.getId()))) return true;
+        for (Comment comment : comments) {
+            if (removeComment(comment.getReplies(), commentId)) return true;
+        }
+        return false;
+    }
+
+    private void assertCommentAuthor(Comment comment, User user, String action) {
+        if (!Objects.equals(comment.getAuthorId(), user.getId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "You are not authorized to " + action + " this comment");
+        }
+    }
+
+    /** Writes only the comments array, leaving like/view counters untouched. */
+    private void saveComments(Video video) {
+        mongoTemplate.updateFirst(byId(video.getId()), new Update().set("comments", video.getComments()), Video.class);
     }
 
     public List<VideoDto> getUserVideos(String userId) {
