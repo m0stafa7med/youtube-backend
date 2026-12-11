@@ -3,6 +3,7 @@ package com.mostafa.youtubeclone.controller;
 
 import com.mostafa.youtubeclone.dto.UserDto;
 import com.mostafa.youtubeclone.dto.VideoDto;
+import com.mostafa.youtubeclone.service.NotificationService;
 import com.mostafa.youtubeclone.service.UserRegistrationService;
 import com.mostafa.youtubeclone.service.UserService;
 import com.mostafa.youtubeclone.service.VideoService;
@@ -23,6 +24,7 @@ public class UserController {
     private final UserRegistrationService userRegistrationService;
     private final UserService userService;
     private final VideoService videoService;
+    private final NotificationService notificationService;
 
     @GetMapping("/register")
     @ResponseStatus(HttpStatus.OK)
@@ -40,7 +42,9 @@ public class UserController {
     @PostMapping("subscribe/{userId}")
     @ResponseStatus(HttpStatus.OK)
     public boolean subscribeUser(@PathVariable String userId) {
-        userService.subscribeUser(userId);
+        if (userService.subscribeUser(userId)) {
+            notificationService.notifyNewSubscriber(userId, userService.getCurrentUser());
+        }
         return true;
     }
 

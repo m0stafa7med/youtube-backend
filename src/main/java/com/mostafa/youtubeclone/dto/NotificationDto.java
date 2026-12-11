@@ -17,6 +17,8 @@ public class NotificationDto {
     private String videoId;
     private String videoThumbnail;
     private String type;
+    private String actorId;
+    private String actorPicture;
     private boolean read;
     private LocalDateTime createdAt;
 }

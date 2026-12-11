@@ -84,12 +84,17 @@ public class UserService {
         return subscribedTo != null && subscribedTo.contains(userId);
     }
 
-    public void subscribeUser(String userId) {
+    /** Returns true only when this call created a new subscription (not when already subscribed). */
+    public boolean subscribeUser(String userId) {
         User currentUser = getCurrentUser();
         User user = getUserById(userId);
+        if (currentUser.getId().equals(user.getId())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "You cannot subscribe to your own channel");
+        }
 
-        addToSetIfAbsent(currentUser.getId(), "subscribedToUsers", user.getId());
+        boolean newlySubscribed = addToSetIfAbsent(currentUser.getId(), "subscribedToUsers", user.getId());
         addToSetIfAbsent(user.getId(), "subscribers", currentUser.getId());
+        return newlySubscribed;
     }
 
     public void unSubscribeUser(String userId) {

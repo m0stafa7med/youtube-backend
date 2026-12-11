@@ -41,6 +41,19 @@ public class NotificationService {
         }
     }
 
+    /** Tells a channel owner that someone subscribed to them. */
+    public void notifyNewSubscriber(String channelOwnerId, User subscriber) {
+        Notification notification = new Notification();
+        notification.setUserId(channelOwnerId);
+        notification.setMessage(subscriber.getFullName() + " subscribed to your channel");
+        notification.setType("NEW_SUBSCRIBER");
+        notification.setActorId(subscriber.getId());
+        notification.setActorPicture(subscriber.getPicture());
+        notification.setRead(false);
+        notification.setCreatedAt(LocalDateTime.now());
+        notificationRepository.save(notification);
+    }
+
     public List<NotificationDto> getUserNotifications(String userId) {
         List<Notification> notifications = notificationRepository.findByUserIdOrderByCreatedAtDesc(userId);
         return notifications.stream().map(this::mapToNotificationDto).toList();
@@ -70,6 +83,8 @@ public class NotificationService {
                 .videoId(notification.getVideoId())
                 .videoThumbnail(notification.getVideoThumbnail())
                 .type(notification.getType())
+                .actorId(notification.getActorId())
+                .actorPicture(notification.getActorPicture())
                 .read(notification.isRead())
                 .createdAt(notification.getCreatedAt())
                 .build();
