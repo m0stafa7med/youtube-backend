@@ -9,6 +9,9 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+
 import java.util.Optional;
 import java.util.Set;
 
@@ -113,8 +116,12 @@ public class UserService {
     }
 
     public Set<String> userHistory(String userId) {
-        User user = getUserById(userId);
-        return user.getVideoHistory();
+        User currentUser = getCurrentUser();
+        if (!currentUser.getId().equals(userId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "You can only view your own watch history");
+        }
+        return currentUser.getVideoHistory();
     }
 
     public User getUserById(String userId) {

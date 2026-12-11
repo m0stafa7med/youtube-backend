@@ -22,6 +22,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -60,6 +61,7 @@ public class VideoService {
 
     public VideoDto editVideo(VideoDto videoDto) {
         var savedVideo = getVideoById(videoDto.getId());
+        assertOwner(savedVideo, userService.getCurrentUser(), "edit");
 
         savedVideo.setTitle(videoDto.getTitle());
         savedVideo.setDescription(videoDto.getDescription());
@@ -88,6 +90,7 @@ public class VideoService {
         fileStorageService.validateThumbnailFile(file);
 
         var savedVideo = getVideoById(videoId);
+        assertOwner(savedVideo, userService.getCurrentUser(), "change the thumbnail of");
 
         // Delete old thumbnail if replacing
         if (savedVideo.getThumbnailUrl() != null) {
@@ -99,6 +102,13 @@ public class VideoService {
 
         videoRepository.save(savedVideo);
         return thumbnailUrl;
+    }
+
+    private void assertOwner(Video video, User user, String action) {
+        if (!Objects.equals(video.getUserId(), user.getId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "You are not authorized to " + action + " this video");
+        }
     }
 
     Video getVideoById(String videoId) {
@@ -285,9 +295,7 @@ public class VideoService {
         Video video = getVideoById(videoId);
         User currentUser = userService.getCurrentUser();
 
-        if (!video.getUserId().equals(currentUser.getId())) {
-            throw new IllegalArgumentException("You are not authorized to delete this video");
-        }
+        assertOwner(video, currentUser, "delete");
 
         if (video.getVideoUrl() != null) {
             fileStorageService.deleteFile(video.getVideoUrl());
