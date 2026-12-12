@@ -19,7 +19,7 @@ public class Notification {
     private String message;
     private String videoId;
     private String videoThumbnail;
-    private String type; // NEW_VIDEO, NEW_SUBSCRIBER
+    private String type; // NEW_VIDEO, NEW_SUBSCRIBER, NEW_COMMENT, NEW_REPLY
     private String actorId;      // NEW_SUBSCRIBER: the user who subscribed
     private String actorPicture; // NEW_SUBSCRIBER: their profile picture
     private boolean read;

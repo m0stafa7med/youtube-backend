@@ -54,6 +54,34 @@ public class NotificationService {
         notificationRepository.save(notification);
     }
 
+    /**
+     * Notifies recipientId that actor did something on a video (comment/reply).
+     * Does nothing when the recipient is the actor, so you aren't notified about your own activity.
+     */
+    public void notifyVideoActivity(String recipientId, User actor, String type, String action,
+                                    String videoId, String videoThumbnail, String text) {
+        if (recipientId == null || recipientId.equals(actor.getId())) {
+            return;
+        }
+        Notification notification = new Notification();
+        notification.setUserId(recipientId);
+        notification.setMessage(actor.getFullName() + " " + action + ": \"" + snippet(text) + "\"");
+        notification.setVideoId(videoId);
+        notification.setVideoThumbnail(videoThumbnail);
+        notification.setType(type);
+        notification.setActorId(actor.getId());
+        notification.setActorPicture(actor.getPicture());
+        notification.setRead(false);
+        notification.setCreatedAt(LocalDateTime.now());
+        notificationRepository.save(notification);
+    }
+
+    private static String snippet(String text) {
+        if (text == null) return "";
+        String trimmed = text.strip();
+        return trimmed.length() > 80 ? trimmed.substring(0, 77) + "..." : trimmed;
+    }
+
     public List<NotificationDto> getUserNotifications(String userId) {
         List<Notification> notifications = notificationRepository.findByUserIdOrderByCreatedAtDesc(userId);
         return notifications.stream().map(this::mapToNotificationDto).toList();

@@ -251,6 +251,9 @@ public class VideoService {
         comment.setCreatedAt(LocalDateTime.now());
 
         mongoTemplate.updateFirst(byId(video.getId()), new Update().push("comments", comment), Video.class);
+
+        notificationService.notifyVideoActivity(video.getUserId(), currentUser, "NEW_COMMENT",
+                "commented on your video", video.getId(), video.getThumbnailUrl(), comment.getText());
     }
 
     public List<CommentDto> getAllComments(String videoId) {
@@ -374,6 +377,14 @@ public class VideoService {
         }
         parentComment.addReply(reply);
         saveComments(video);
+
+        // Tell the person who was replied to, and the video owner (once, if they're a different person)
+        notificationService.notifyVideoActivity(parentComment.getAuthorId(), currentUser, "NEW_REPLY",
+                "replied to your comment", video.getId(), video.getThumbnailUrl(), reply.getText());
+        if (!Objects.equals(video.getUserId(), parentComment.getAuthorId())) {
+            notificationService.notifyVideoActivity(video.getUserId(), currentUser, "NEW_COMMENT",
+                    "replied to a comment on your video", video.getId(), video.getThumbnailUrl(), reply.getText());
+        }
     }
 
     /** Finds a comment or reply (at any depth) by id. */
